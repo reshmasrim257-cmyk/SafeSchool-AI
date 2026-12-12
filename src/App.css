@@ -1,0 +1,366 @@
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #f1f5f9;
+}
+
+.dashboard {
+  padding: 25px;
+}
+
+.dashboard-header {
+  background: #15345b;
+  color: white;
+  padding: 25px;
+  border-radius: 12px;
+  margin-bottom: 25px;
+}
+
+.dashboard-header h1 {
+  margin: 0 0 10px;
+}
+
+.dashboard-header p {
+  margin: 0;
+}
+
+.summary-container {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+  margin-bottom: 25px;
+}
+
+.summary-card {
+  background: white;
+  padding: 20px;
+  border-radius: 12px;
+  text-align: center;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+}
+
+.summary-card h2 {
+  font-size: 32px;
+  color: #15345b;
+}
+
+.map-section {
+  background: white;
+  padding: 20px;
+  border-radius: 12px;
+}
+
+.map-section h2 {
+  margin-top: 0;
+}
+
+.legend {
+  background: white;
+  padding: 20px;
+  margin-top: 20px;
+  border-radius: 12px;
+}
+
+.legend p {
+  margin: 12px 0;
+}
+
+.custom-icon {
+  background: transparent;
+  border: none;
+  font-size: 27px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 650px) {
+  .summary-container {
+    grid-template-columns: 1fr;
+  }
+
+  .dashboard {
+    padding: 12px;
+  }
+}
+
+/* Improve heading visibility */
+.map-section h2,
+.form-section h2,
+.legend h3 {
+  color: #15345b;
+}
+
+/* Add location form */
+.form-section {
+  background: white;
+  padding: 25px;
+  margin-bottom: 25px;
+  border-radius: 12px;
+}
+
+.form-section form {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 15px;
+}
+
+.form-section input,
+.form-section select {
+  padding: 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font-size: 15px;
+  width: 100%;
+}
+
+.form-section button {
+  padding: 13px;
+  background: #15345b;
+  color: white;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 15px;
+}
+
+.form-section button:hover {
+  background: #2563eb;
+}
+
+@media (max-width: 650px) {
+  .form-section form {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Location management */
+.location-list {
+  background: white;
+  padding: 25px;
+  margin-top: 25px;
+  border-radius: 12px;
+}
+
+.location-list h2 {
+  color: #15345b;
+  margin-top: 0;
+}
+
+.location-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 15px;
+  padding: 18px;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.location-info strong {
+  color: #15345b;
+  font-size: 17px;
+}
+
+.location-info p {
+  margin: 7px 0;
+  color: #475569;
+}
+
+.location-info small {
+  color: #64748b;
+}
+
+.location-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.location-actions button {
+  padding: 9px 15px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  color: white;
+}
+
+.edit-button {
+  background: #2563eb;
+}
+
+.delete-button {
+  background: #dc2626;
+}
+
+.cancel-button {
+  background: #64748b !important;
+}
+
+.location-actions button:hover {
+  opacity: 0.85;
+}
+
+@media (max-width: 650px) {
+  .location-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .location-actions {
+    width: 100%;
+  }
+}
+.error-message {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fca5a5;
+  padding: 14px;
+  margin-bottom: 20px;
+  border-radius: 8px;
+}
+.map-instruction {
+  color: #475569;
+  background: #eff6ff;
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 15px;
+}
+
+.filter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 15px 0;
+}
+
+.filter-buttons button {
+  padding: 10px 16px;
+  border: 1px solid #ccc;
+  border-radius: 8px;
+  background: white;
+  color: #333;
+  cursor: pointer;
+}
+
+.filter-buttons button.active-filter {
+  background: #2563eb;
+  color: white;
+  border-color: #2563eb;
+}
+
+/* Emergency Route Finder */
+.route-controls {
+  background: #f4f8ff;
+  padding: 25px;
+  margin: 20px 0;
+  border-radius: 14px;
+  border: 1px solid #d9e5f5;
+}
+
+.route-controls h3 {
+  color: #173b65;
+  text-align: center;
+  font-size: 24px;
+  margin: 0 0 22px;
+}
+
+.route-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  max-width: 850px;
+  margin: auto;
+}
+
+.route-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.route-field label {
+  font-size: 16px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.route-field select {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: white;
+  color: #1e293b;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.route-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 15px;
+  margin-top: 22px;
+  flex-wrap: wrap;
+}
+
+.route-buttons button {
+  padding: 12px 22px;
+  border: none;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s ease;
+}
+
+.route-buttons button:first-child {
+  background: #dc2626;
+  color: white;
+}
+
+.route-buttons button:first-child:hover:not(:disabled) {
+  background: #b91c1c;
+  transform: translateY(-2px);
+}
+
+.route-buttons button:disabled {
+  background: #94a3b8;
+  cursor: not-allowed;
+}
+
+.route-buttons .clear-route-button {
+  background: #334155;
+  color: white;
+}
+
+.route-buttons .clear-route-button:hover {
+  background: #1e293b;
+}
+
+/* Mobile responsive design */
+@media (max-width: 650px) {
+  .route-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .route-controls {
+    padding: 18px;
+  }
+
+  .route-controls h3 {
+    font-size: 20px;
+  }
+
+  .route-buttons {
+    flex-direction: column;
+  }
+
+  .route-buttons button {
+    width: 100%;
+  }
+}
+
