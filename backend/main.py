@@ -1,4 +1,3 @@
-
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -18,7 +17,10 @@ app = FastAPI(title="SafeSchool AI Campus API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -38,7 +40,7 @@ cors_telemetry = {
     "bytes_received": 0,
     "last_data_at": None,
     "last_updated": None,
-    "message": "Waiting for BNC monitoring bridge"
+    "message": "Waiting for BNC monitoring bridge",
 }
 
 
@@ -78,12 +80,19 @@ class CORSTelemetry(BaseModel):
 
 class Hazard(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    disaster_type: Literal["flood", "earthquake", "fire"]
+    disaster_type: Literal["flood", "earthquake", "fire", "blocked_road"]
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
-    radius: float = Field(gt=0, le=10000)
+    radius: float = Field(default=50, gt=0, le=10000)
     description: str = Field(default="", max_length=500)
     severity: Literal["low", "medium", "high"] = "medium"
+    campus_x: float | None = None
+    campus_y: float | None = None
+    campus_z: float | None = None
+
+
+class HazardStatusUpdate(BaseModel):
+    status: Literal["Reported", "Verified", "Resolved", "False Alarm"]
 
 
 class RoutePoint(BaseModel):
@@ -106,11 +115,8 @@ class PathwayPoint(BaseModel):
 
 class Pathway(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-
     pathway_type: Literal["road", "walking_path"]
-
     coordinates: list[PathwayPoint] = Field(min_length=2)
-
     description: str = Field(default="", max_length=500)
 
 
@@ -119,11 +125,7 @@ class Pathway(BaseModel):
 # ==========================================
 
 def initialize_database():
-
     with get_db() as conn:
-
-        # CAMPUS LOCATIONS
-
         conn.execute("""
             CREATE TABLE IF NOT EXISTS locations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -134,8 +136,6 @@ def initialize_database():
                 description TEXT
             )
         """)
-
-        # CAMPUS CONFIGURATION
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS campus_config (
@@ -152,8 +152,6 @@ def initialize_database():
             VALUES (1, 'My Campus', NULL, NULL)
         """)
 
-        # DISASTER HAZARDS
-
         conn.execute("""
             CREATE TABLE IF NOT EXISTS hazards (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -168,7 +166,24 @@ def initialize_database():
             )
         """)
 
-        # CAMPUS PATHWAYS
+        # Add Member 2 hazard-mapping fields to existing databases.
+        existing_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(hazards)").fetchall()
+        }
+
+        new_columns = {
+            "campus_x": "REAL",
+            "campus_y": "REAL",
+            "campus_z": "REAL",
+            "status": "TEXT NOT NULL DEFAULT 'Reported'",
+        }
+
+        for column_name, column_type in new_columns.items():
+            if column_name not in existing_columns:
+                conn.execute(
+                    f"ALTER TABLE hazards ADD COLUMN {column_name} {column_type}"
+                )
 
         conn.execute("""
             CREATE TABLE IF NOT EXISTS pathways (
@@ -186,59 +201,58 @@ initialize_database()
 
 
 # ==========================================
-# FORMAT LOCATION RESPONSE
+# FORMAT RESPONSE HELPERS
 # ==========================================
 
 def format_location(row):
-
     return {
         "id": row["id"],
         "name": row["name"],
-        "position": [
-            row["latitude"],
-            row["longitude"]
-        ],
+        "position": [row["latitude"], row["longitude"]],
         "type": row["type"],
-        "description": row["description"]
+        "description": row["description"],
     }
 
 
-# ==========================================
-# FORMAT HAZARD RESPONSE
-# ==========================================
-
 def format_hazard(row):
-
     return {
         "id": row["id"],
         "name": row["name"],
+        "title": row["name"],
         "disaster_type": row["disaster_type"],
-        "position": [
-            row["latitude"],
-            row["longitude"]
-        ],
+        "type": row["disaster_type"].replace("_", " ").title(),
+        "position": [row["latitude"], row["longitude"]],
         "latitude": row["latitude"],
         "longitude": row["longitude"],
         "radius": row["radius"],
         "description": row["description"],
         "severity": row["severity"],
-        "created_at": row["created_at"]
+        "severity_display": row["severity"].title(),
+        "status": row["status"],
+        "campus_x": row["campus_x"],
+        "campus_y": row["campus_y"],
+        "campus_z": row["campus_z"],
+        "campusPosition": (
+            [row["campus_x"], row["campus_y"], row["campus_z"]]
+            if all(
+                row[key] is not None
+                for key in ["campus_x", "campus_y", "campus_z"]
+            )
+            else None
+        ),
+        "created_at": row["created_at"],
+        "createdAt": row["created_at"],
     }
 
 
-# ==========================================
-# FORMAT PATHWAY RESPONSE
-# ==========================================
-
 def format_pathway(row):
-
     return {
         "id": row["id"],
         "name": row["name"],
         "pathway_type": row["pathway_type"],
         "coordinates": json.loads(row["coordinates"]),
         "description": row["description"],
-        "created_at": row["created_at"]
+        "created_at": row["created_at"],
     }
 
 
@@ -253,66 +267,37 @@ def distance_from_hazard_to_segment(
     hazard_lat,
     hazard_lon,
     point1,
-    point2
+    point2,
 ):
-    """
-    Calculate approximate shortest distance
-    from a hazard centre to a route segment.
-
-    Result is in metres.
-    """
-
+    """Calculate approximate shortest distance from a hazard centre to a route segment, in metres."""
     lat0 = math.radians(hazard_lat)
 
     def project(lat, lon):
-
         x = (
             math.radians(lon - hazard_lon)
             * EARTH_RADIUS
             * math.cos(lat0)
         )
-
-        y = (
-            math.radians(lat - hazard_lat)
-            * EARTH_RADIUS
-        )
-
+        y = math.radians(lat - hazard_lat) * EARTH_RADIUS
         return x, y
 
-    x1, y1 = project(
-        point1.latitude,
-        point1.longitude
-    )
-
-    x2, y2 = project(
-        point2.latitude,
-        point2.longitude
-    )
+    x1, y1 = project(point1.latitude, point1.longitude)
+    x2, y2 = project(point2.latitude, point2.longitude)
 
     dx = x2 - x1
     dy = y2 - y1
-
     segment_length_squared = dx * dx + dy * dy
 
     if segment_length_squared == 0:
+        return math.sqrt(x1 * x1 + y1 * y1)
 
-        return math.sqrt(
-            x1 * x1 + y1 * y1
-        )
-
-    t = -(
-        x1 * dx + y1 * dy
-    ) / segment_length_squared
-
+    t = -(x1 * dx + y1 * dy) / segment_length_squared
     t = max(0, min(1, t))
 
     closest_x = x1 + t * dx
     closest_y = y1 + t * dy
 
-    return math.sqrt(
-        closest_x * closest_x +
-        closest_y * closest_y
-    )
+    return math.sqrt(closest_x * closest_x + closest_y * closest_y)
 
 
 # ==========================================
@@ -321,44 +306,33 @@ def distance_from_hazard_to_segment(
 
 @app.get("/campus/config")
 def get_campus_config():
-
     with get_db() as conn:
-
         row = conn.execute(
             "SELECT * FROM campus_config WHERE id = 1"
         ).fetchone()
-
     return dict(row)
 
 
 @app.put("/campus/config")
 def update_campus_config(config: CampusConfig):
-
     if (config.latitude is None) != (config.longitude is None):
-
         raise HTTPException(
             status_code=400,
-            detail="Enter both latitude and longitude."
+            detail="Enter both latitude and longitude.",
         )
 
     if not config.name.strip():
-
         raise HTTPException(
             status_code=400,
-            detail="Campus name cannot be empty."
+            detail="Campus name cannot be empty.",
         )
 
     with get_db() as conn:
-
         conn.execute("""
             UPDATE campus_config
             SET name = ?, latitude = ?, longitude = ?
             WHERE id = 1
-        """, (
-            config.name.strip(),
-            config.latitude,
-            config.longitude
-        ))
+        """, (config.name.strip(), config.latitude, config.longitude))
 
         row = conn.execute(
             "SELECT * FROM campus_config WHERE id = 1"
@@ -373,31 +347,22 @@ def update_campus_config(config: CampusConfig):
 
 @app.get("/campus/map")
 def get_locations():
-
     with get_db() as conn:
-
         rows = conn.execute(
             "SELECT * FROM locations ORDER BY id"
         ).fetchall()
-
-    return [
-        format_location(row)
-        for row in rows
-    ]
+    return [format_location(row) for row in rows]
 
 
 @app.post("/campus/map")
 def add_location(location: Location):
-
     if not location.name.strip():
-
         raise HTTPException(
             status_code=400,
-            detail="Location name cannot be empty."
+            detail="Location name cannot be empty.",
         )
 
     with get_db() as conn:
-
         cursor = conn.execute("""
             INSERT INTO locations
             (name, latitude, longitude, type, description)
@@ -407,12 +372,12 @@ def add_location(location: Location):
             location.latitude,
             location.longitude,
             location.type,
-            location.description
+            location.description,
         ))
 
         row = conn.execute(
             "SELECT * FROM locations WHERE id = ?",
-            (cursor.lastrowid,)
+            (cursor.lastrowid,),
         ).fetchone()
 
     return format_location(row)
@@ -420,16 +385,13 @@ def add_location(location: Location):
 
 @app.put("/campus/map/{location_id}")
 def update_location(location_id: int, location: Location):
-
     if not location.name.strip():
-
         raise HTTPException(
             status_code=400,
-            detail="Location name cannot be empty."
+            detail="Location name cannot be empty.",
         )
 
     with get_db() as conn:
-
         cursor = conn.execute("""
             UPDATE locations
             SET name = ?, latitude = ?, longitude = ?,
@@ -441,19 +403,15 @@ def update_location(location_id: int, location: Location):
             location.longitude,
             location.type,
             location.description,
-            location_id
+            location_id,
         ))
 
         if cursor.rowcount == 0:
-
-            raise HTTPException(
-                status_code=404,
-                detail="Location not found"
-            )
+            raise HTTPException(status_code=404, detail="Location not found")
 
         row = conn.execute(
             "SELECT * FROM locations WHERE id = ?",
-            (location_id,)
+            (location_id,),
         ).fetchone()
 
     return format_location(row)
@@ -461,24 +419,16 @@ def update_location(location_id: int, location: Location):
 
 @app.delete("/campus/map/{location_id}")
 def delete_location(location_id: int):
-
     with get_db() as conn:
-
         cursor = conn.execute(
             "DELETE FROM locations WHERE id = ?",
-            (location_id,)
+            (location_id,),
         )
 
         if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Location not found")
 
-            raise HTTPException(
-                status_code=404,
-                detail="Location not found"
-            )
-
-    return {
-        "message": "Location deleted successfully"
-    }
+    return {"message": "Location deleted successfully"}
 
 
 # ==========================================
@@ -487,25 +437,22 @@ def delete_location(location_id: int):
 
 @app.post("/campus/hazards")
 def add_hazard(hazard: Hazard):
-
     if not hazard.name.strip():
-
         raise HTTPException(
             status_code=400,
-            detail="Hazard name cannot be empty."
+            detail="Hazard name cannot be empty.",
         )
 
     now = datetime.now(timezone.utc).isoformat()
 
     with get_db() as conn:
-
         cursor = conn.execute("""
-            INSERT INTO hazards
-            (
+            INSERT INTO hazards (
                 name, disaster_type, latitude, longitude,
-                radius, description, severity, created_at
+                radius, description, severity, created_at,
+                campus_x, campus_y, campus_z, status
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             hazard.name.strip(),
             hazard.disaster_type,
@@ -514,12 +461,16 @@ def add_hazard(hazard: Hazard):
             hazard.radius,
             hazard.description.strip(),
             hazard.severity,
-            now
+            now,
+            hazard.campus_x,
+            hazard.campus_y,
+            hazard.campus_z,
+            "Reported",
         ))
 
         row = conn.execute(
             "SELECT * FROM hazards WHERE id = ?",
-            (cursor.lastrowid,)
+            (cursor.lastrowid,),
         ).fetchone()
 
     return format_hazard(row)
@@ -527,49 +478,40 @@ def add_hazard(hazard: Hazard):
 
 @app.get("/campus/hazards")
 def get_hazards(
-    disaster_type: Literal["flood", "earthquake", "fire"] | None = Query(default=None)
+    disaster_type: Literal[
+        "flood", "earthquake", "fire", "blocked_road"
+    ] | None = Query(default=None),
 ):
-
     with get_db() as conn:
-
         if disaster_type:
-
             rows = conn.execute("""
                 SELECT * FROM hazards
                 WHERE disaster_type = ?
                 ORDER BY id
             """, (disaster_type,)).fetchall()
-
         else:
+            rows = conn.execute(
+                "SELECT * FROM hazards ORDER BY id"
+            ).fetchall()
 
-            rows = conn.execute("""
-                SELECT * FROM hazards
-                ORDER BY id
-            """).fetchall()
-
-    return [
-        format_hazard(row)
-        for row in rows
-    ]
+    return [format_hazard(row) for row in rows]
 
 
 @app.put("/campus/hazards/{hazard_id}")
 def update_hazard(hazard_id: int, hazard: Hazard):
-
     if not hazard.name.strip():
-
         raise HTTPException(
             status_code=400,
-            detail="Hazard name cannot be empty."
+            detail="Hazard name cannot be empty.",
         )
 
     with get_db() as conn:
-
         cursor = conn.execute("""
             UPDATE hazards
             SET name = ?, disaster_type = ?,
                 latitude = ?, longitude = ?,
-                radius = ?, description = ?, severity = ?
+                radius = ?, description = ?, severity = ?,
+                campus_x = ?, campus_y = ?, campus_z = ?
             WHERE id = ?
         """, (
             hazard.name.strip(),
@@ -579,19 +521,37 @@ def update_hazard(hazard_id: int, hazard: Hazard):
             hazard.radius,
             hazard.description.strip(),
             hazard.severity,
-            hazard_id
+            hazard.campus_x,
+            hazard.campus_y,
+            hazard.campus_z,
+            hazard_id,
         ))
 
         if cursor.rowcount == 0:
-
-            raise HTTPException(
-                status_code=404,
-                detail="Hazard not found"
-            )
+            raise HTTPException(status_code=404, detail="Hazard not found")
 
         row = conn.execute(
             "SELECT * FROM hazards WHERE id = ?",
-            (hazard_id,)
+            (hazard_id,),
+        ).fetchone()
+
+    return format_hazard(row)
+
+
+@app.patch("/campus/hazards/{hazard_id}/status")
+def update_hazard_status(hazard_id: int, update: HazardStatusUpdate):
+    with get_db() as conn:
+        cursor = conn.execute(
+            "UPDATE hazards SET status = ? WHERE id = ?",
+            (update.status, hazard_id),
+        )
+
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Hazard not found")
+
+        row = conn.execute(
+            "SELECT * FROM hazards WHERE id = ?",
+            (hazard_id,),
         ).fetchone()
 
     return format_hazard(row)
@@ -599,24 +559,18 @@ def update_hazard(hazard_id: int, hazard: Hazard):
 
 @app.delete("/campus/hazards/{hazard_id}")
 def delete_hazard(hazard_id: int):
-
     with get_db() as conn:
-
         cursor = conn.execute(
             "DELETE FROM hazards WHERE id = ?",
-            (hazard_id,)
+            (hazard_id,),
         )
 
         if cursor.rowcount == 0:
-
-            raise HTTPException(
-                status_code=404,
-                detail="Hazard not found"
-            )
+            raise HTTPException(status_code=404, detail="Hazard not found")
 
     return {
         "message": "Hazard deleted successfully",
-        "hazard_id": hazard_id
+        "hazard_id": hazard_id,
     }
 
 
@@ -626,49 +580,32 @@ def delete_hazard(hazard_id: int):
 
 @app.get("/campus/pathways")
 def get_pathways():
-
     with get_db() as conn:
-
-        rows = conn.execute("""
-            SELECT * FROM pathways
-            ORDER BY id
-        """).fetchall()
-
-    return [
-        format_pathway(row)
-        for row in rows
-    ]
+        rows = conn.execute(
+            "SELECT * FROM pathways ORDER BY id"
+        ).fetchall()
+    return [format_pathway(row) for row in rows]
 
 
 @app.post("/campus/pathways")
 def add_pathway(pathway: Pathway):
-
     if not pathway.name.strip():
-
         raise HTTPException(
             status_code=400,
-            detail="Pathway name cannot be empty."
+            detail="Pathway name cannot be empty.",
         )
 
     coordinates = [
-        [
-            point.latitude,
-            point.longitude
-        ]
+        [point.latitude, point.longitude]
         for point in pathway.coordinates
     ]
 
     now = datetime.now(timezone.utc).isoformat()
 
     with get_db() as conn:
-
         cursor = conn.execute("""
             INSERT INTO pathways (
-                name,
-                pathway_type,
-                coordinates,
-                description,
-                created_at
+                name, pathway_type, coordinates, description, created_at
             )
             VALUES (?, ?, ?, ?, ?)
         """, (
@@ -676,12 +613,12 @@ def add_pathway(pathway: Pathway):
             pathway.pathway_type,
             json.dumps(coordinates),
             pathway.description.strip(),
-            now
+            now,
         ))
 
         row = conn.execute(
             "SELECT * FROM pathways WHERE id = ?",
-            (cursor.lastrowid,)
+            (cursor.lastrowid,),
         ).fetchone()
 
     return format_pathway(row)
@@ -689,49 +626,36 @@ def add_pathway(pathway: Pathway):
 
 @app.put("/campus/pathways/{pathway_id}")
 def update_pathway(pathway_id: int, pathway: Pathway):
-
     if not pathway.name.strip():
-
         raise HTTPException(
             status_code=400,
-            detail="Pathway name cannot be empty."
+            detail="Pathway name cannot be empty.",
         )
 
     coordinates = [
-        [
-            point.latitude,
-            point.longitude
-        ]
+        [point.latitude, point.longitude]
         for point in pathway.coordinates
     ]
 
     with get_db() as conn:
-
         cursor = conn.execute("""
             UPDATE pathways
-            SET name = ?,
-                pathway_type = ?,
-                coordinates = ?,
-                description = ?
+            SET name = ?, pathway_type = ?, coordinates = ?, description = ?
             WHERE id = ?
         """, (
             pathway.name.strip(),
             pathway.pathway_type,
             json.dumps(coordinates),
             pathway.description.strip(),
-            pathway_id
+            pathway_id,
         ))
 
         if cursor.rowcount == 0:
-
-            raise HTTPException(
-                status_code=404,
-                detail="Pathway not found."
-            )
+            raise HTTPException(status_code=404, detail="Pathway not found.")
 
         row = conn.execute(
             "SELECT * FROM pathways WHERE id = ?",
-            (pathway_id,)
+            (pathway_id,),
         ).fetchone()
 
     return format_pathway(row)
@@ -739,24 +663,18 @@ def update_pathway(pathway_id: int, pathway: Pathway):
 
 @app.delete("/campus/pathways/{pathway_id}")
 def delete_pathway(pathway_id: int):
-
     with get_db() as conn:
-
         cursor = conn.execute(
             "DELETE FROM pathways WHERE id = ?",
-            (pathway_id,)
+            (pathway_id,),
         )
 
         if cursor.rowcount == 0:
-
-            raise HTTPException(
-                status_code=404,
-                detail="Pathway not found."
-            )
+            raise HTTPException(status_code=404, detail="Pathway not found.")
 
     return {
         "message": "Pathway deleted successfully.",
-        "pathway_id": pathway_id
+        "pathway_id": pathway_id,
     }
 
 
@@ -766,22 +684,19 @@ def delete_pathway(pathway_id: int):
 
 @app.get("/cors/config")
 def get_cors_config():
-
     return {
         "provider": "Survey of India",
         "caster_host": CORS_HOST,
         "caster_port": CORS_PORT,
         "mountpoint": CORS_MOUNTPOINT,
         "protocol": "NTRIP",
-        "correction_format": "RTCM 3.x"
+        "correction_format": "RTCM 3.x",
     }
 
 
 @app.post("/cors/telemetry")
 def update_cors_telemetry(data: CORSTelemetry):
-
     now = datetime.now(timezone.utc).isoformat()
-
     previous_bytes = cors_telemetry["bytes_received"]
 
     cors_telemetry["status"] = data.status
@@ -789,22 +704,17 @@ def update_cors_telemetry(data: CORSTelemetry):
     cors_telemetry["last_updated"] = now
     cors_telemetry["message"] = data.message
 
-    if (
-        data.bytes_received > previous_bytes
-        and data.status == "connected"
-    ):
-
+    if data.bytes_received > previous_bytes and data.status == "connected":
         cors_telemetry["last_data_at"] = now
 
     return {
         "message": "CORS telemetry updated successfully",
-        "telemetry": cors_telemetry
+        "telemetry": cors_telemetry,
     }
 
 
 @app.get("/cors/status")
 def get_cors_status():
-
     return {
         "provider": "Survey of India",
         "caster": f"{CORS_HOST}:{CORS_PORT}",
@@ -815,7 +725,7 @@ def get_cors_status():
         "last_updated": cors_telemetry["last_updated"],
         "message": cors_telemetry["message"],
         "monitoring_source": "BNC monitoring bridge",
-        "positioning_available": False
+        "positioning_available": False,
     }
 
 
@@ -825,28 +735,17 @@ def get_cors_status():
 
 @app.post("/campus/evacuation/check-route")
 def check_evacuation_route(request: RouteCheckRequest):
-
-    # Retrieve saved hazards
-
     with get_db() as conn:
-
-        hazards = conn.execute("""
-            SELECT * FROM hazards
-            ORDER BY id
-        """).fetchall()
+        hazards = conn.execute(
+            "SELECT * FROM hazards ORDER BY id"
+        ).fetchall()
 
     affected_hazards = []
 
-    # Check every saved hazard
-
     for hazard in hazards:
-
         minimum_distance = float("inf")
 
-        # Check every route segment
-
         for i in range(len(request.route) - 1):
-
             point1 = request.route[i]
             point2 = request.route[i + 1]
 
@@ -854,55 +753,72 @@ def check_evacuation_route(request: RouteCheckRequest):
                 hazard["latitude"],
                 hazard["longitude"],
                 point1,
-                point2
+                point2,
             )
 
-            minimum_distance = min(
-                minimum_distance,
-                distance
-            )
-
-        # Check whether route intersects hazard radius
+            minimum_distance = min(minimum_distance, distance)
 
         if minimum_distance <= hazard["radius"]:
-
             affected_hazards.append({
                 "id": hazard["id"],
                 "name": hazard["name"],
                 "disaster_type": hazard["disaster_type"],
                 "severity": hazard["severity"],
                 "radius": hazard["radius"],
-                "distance_from_route": round(
-                    minimum_distance, 2
-                ),
-                "description": hazard["description"]
+                "distance_from_route": round(minimum_distance, 2),
+                "description": hazard["description"],
             })
 
     route_is_safe = len(affected_hazards) == 0
 
     return {
-        "route_status": (
-            "potentially_safe"
-            if route_is_safe
-            else "unsafe"
-        ),
-
+        "route_status": "potentially_safe" if route_is_safe else "unsafe",
         "route_is_safe": route_is_safe,
-
         "hazards_detected": len(affected_hazards),
-
         "checked_route_points": len(request.route),
-
         "affected_hazards": affected_hazards,
-
         "message": (
             "No saved hazard circles intersect the supplied route."
             if route_is_safe
             else "The supplied route intersects one or more saved hazard zones. Do not use it without further assessment."
         ),
-
         "safety_note": (
             "This is a geometric check against manually entered hazard circles. "
             "It does not establish real-world safety or detect unrecorded hazards."
-        )
+        ),
     }
+
+# ==========================================
+# MEMBER 3 - EVACUATION ROUTE PLANNING APIs
+# ==========================================
+
+class EvacuationRouteRequest(BaseModel):
+    start: str
+    destination: str
+
+
+@app.post("/campus/evacuation/route")
+def get_evacuation_route(request: EvacuationRouteRequest):
+    from member3_evacuation.route_planner import calculate_shortest_route
+
+    result = calculate_shortest_route(
+        request.start,
+        request.destination
+    )
+
+    if result["status"] == "error":
+        raise HTTPException(status_code=400, detail=result)
+
+    return result
+
+
+@app.get("/campus/evacuation/nearest-assembly")
+def get_nearest_assembly(start: str = Query(...)):
+    from member3_evacuation.route_planner import find_nearest_assembly_point
+
+    result = find_nearest_assembly_point(start)
+
+    if result["status"] == "error":
+        raise HTTPException(status_code=400, detail=result)
+
+    return result
